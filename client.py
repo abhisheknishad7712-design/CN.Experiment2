@@ -1,36 +1,44 @@
 import socket
+import os
+import struct
 
-# Server IP address and port number
-HOST = "127.0.0.1"
-PORT = 5000
+SERVER_HOST = "127.0.0.1"  # Change to server computer's IPv4 address
+SERVER_PORT = 5001
 
-# Create a TCP socket
-client_socket = socket.socket(
-    socket.AF_INET,
-    socket.SOCK_STREAM
-)
+file_path = input("Enter the full path of the file to send: ").strip().strip('"')
 
-try:
-    # Connect to DNS server
-    client_socket.connect((HOST, PORT))
+if not os.path.isfile(file_path):
+    print("File not found.")
+    raise SystemExit
 
-    # Accept domain name from user
-    domain = input("Enter domain name: ").strip()
+filename = os.path.basename(file_path)
+name_bytes = filename.encode("utf-8")
 
-    # Send domain name to server
-    client_socket.sendall(domain.encode())
+if len(name_bytes) > 65535:
+    print("Filename is too long.")
+    raise SystemExit
 
-    # Receive IP address from server
-    response = client_socket.recv(4096).decode()
+file_size = os.path.getsize(file_path)
 
-    # Display result
-    print("\nDNS Resolution Result:")
-    print(response)
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+    client.connect((SERVER_HOST, SERVER_PORT))
+    print("Connected to TCP server.")
 
-except ConnectionRefusedError:
-    print("Error: DNS server is not running.")
-except OSError as error:
-    print("Network error:", error)
-finally:
-    # Close connection
-    client_socket.close()
+    # Send filename length, filename and file size
+    client.sendall(struct.pack("!H", len(name_bytes)))
+    client.sendall(name_bytes)
+    client.sendall(struct.pack("!Q", file_size))
+
+    # Send file contents in blocks
+    with open(file_path, "rb") as file:
+        while True:
+            chunk = file.read(4096)
+            if not chunk:
+                break
+            client.sendall(chunk)
+
+    # Receive server confirmation
+    response = client.recv(1024).decode("utf-8")
+    print("Server:", response)
+
+print("File transfer completed.")

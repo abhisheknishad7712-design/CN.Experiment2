@@ -1,50 +1,65 @@
 import socket
+import os
+import struct
 
-# Create a TCP socket
-server_socket = socket.socket(
-    socket.AF_INET,
-    socket.SOCK_STREAM
-)
+HOST = "0.0.0.0"   # Listen on all network interfaces
+PORT = 5001
+SAVE_DIR = "received_files"
 
-# Server IP address and port number
-HOST = "127.0.0.1"
-PORT = 5000
+os.makedirs(SAVE_DIR, exist_ok=True)
 
-# Bind socket to address
-server_socket.bind((HOST, PORT))
+def receive_exact(conn, size):
+    """Receive exactly size bytes or raise an error if connection ends."""
+    data = bytearray()
+    while len(data) < size:
+        chunk = conn.recv(min(4096, size - len(data)))
+        if not chunk:
+            raise ConnectionError("Client disconnected before transfer completed")
+        data.extend(chunk)
+    return bytes(data)
 
-# Listen for client connections
-server_socket.listen(5)
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind((HOST, PORT))
+server.listen(5)
 
-print("DNS Server is running...")
-print("Waiting for client connection...")
+print(f"TCP File Server listening on port {PORT}...")
 
-while True:
-    # Accept client connection
-    client_socket, address = server_socket.accept()
-    print("Connected to:", address)
+try:
+    while True:
+        conn, address = server.accept()
+        print("Connected by:", address)
 
-    try:
-        # Receive domain name from client
-        domain = client_socket.recv(1024).decode().strip()
-        print("Received domain:", domain)
+        try:
+            with conn:
+                # Read 2-byte filename length
+                name_length = struct.unpack("!H", receive_exact(conn, 2))[0]
+                if name_length == 0:
+                    raise ValueError("Invalid filename")
 
-        # Resolve domain name into IPv4 addresses
-        ip_addresses = socket.gethostbyname_ex(domain)[2]
+                filename = receive_exact(conn, name_length).decode("utf-8")
+                filename = os.path.basename(filename)  # Prevent path traversal
 
-        if ip_addresses:
-            response = "IP Address(es): " + ", ".join(ip_addresses)
-        else:
-            response = "No IP address found."
+                # Read 8-byte file size
+                file_size = struct.unpack("!Q", receive_exact(conn, 8))[0]
 
-    except socket.gaierror:
-        response = "Error: Domain name could not be resolved."
-    except UnicodeDecodeError:
-        response = "Error: Invalid query received."
+                save_path = os.path.join(SAVE_DIR, filename)
+                remaining = file_size
 
-    # Send result to client
-    client_socket.sendall(response.encode())
-    print("Response sent:", response)
+                with open(save_path, "wb") as file:
+                    while remaining > 0:
+                        chunk = conn.recv(min(4096, remaining))
+                        if not chunk:
+                            raise ConnectionError("Incomplete file received")
+                        file.write(chunk)
+                        remaining -= len(chunk)
 
-    # Close this client connection
-    client_socket.close()
+                print(f"Received {filename} ({file_size} bytes)")
+                conn.sendall(b"File received successfully")
+        except Exception as error:
+            print("Transfer error:", error)
+
+except KeyboardInterrupt:
+    print("\nServer stopped.")
+finally:
+    server.close()
